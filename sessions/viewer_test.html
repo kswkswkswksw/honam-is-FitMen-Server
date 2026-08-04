@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<!-- 휴대폰 브라우저 진단용. http://172.20.10.10:8000/static/viewer_test.html
+     앱 없이 3D 아바타가 보이는지 확인해 어느 단계가 막혔는지 가른다. -->
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>아바타 연결 진단</title>
+<script type="module"
+  src="https://ajax.googleapis.com/ajax/libs/model-viewer/3.4.0/model-viewer.min.js"></script>
+<style>
+  body { font-family: -apple-system, sans-serif; margin: 0; padding: 16px; background: #fafafa; }
+  h2 { font-size: 17px; margin: 20px 0 8px; }
+  #log div { padding: 6px 10px; margin: 4px 0; border-radius: 6px; font-size: 14px; }
+  .ok { background: #e6f7ea; color: #14532d; }
+  .ng { background: #fdeaea; color: #7f1d1d; }
+  model-viewer { width: 100%; height: 60vh; background: #eee; border-radius: 10px; }
+  img { width: 45%; border: 1px solid #ddd; border-radius: 6px; }
+</style>
+</head>
+<body>
+<h2>1. 서버 통신</h2>
+<div id="log"></div>
+
+<h2>2. 3D 아바타 (360도 회전)</h2>
+<model-viewer id="mv" alt="아바타" auto-rotate camera-controls
+              shadow-intensity="1" style="display:none"></model-viewer>
+
+<h2>3. 2D 렌더 (정면 / 후면)</h2>
+<div id="imgs"></div>
+
+<script>
+const log = (msg, ok) => {
+  const d = document.createElement('div');
+  d.className = ok ? 'ok' : 'ng';
+  d.textContent = (ok ? '✅ ' : '❌ ') + msg;
+  document.getElementById('log').appendChild(d);
+};
+
+// 이 페이지를 내려준 서버를 그대로 쓴다. IP 를 손으로 적을 필요가 없다.
+const BASE = location.origin;
+
+(async () => {
+  log('페이지 주소: ' + BASE, true);
+
+  try {
+    const h = await fetch(BASE + '/');
+    const j = await h.json();
+    log('헬스체크 OK - 모델 로딩됨: ' + j.vton_model_loaded, true);
+  } catch (e) {
+    log('헬스체크 실패: ' + e.message, false);
+    return;
+  }
+
+  // 아바타 생성은 30초쯤 걸린다. POST 는 즉시 돌아오고 GET 으로 폴링한다.
+  let sid;
+  try {
+    const r = await fetch(BASE + '/api/v1/avatar', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        height_cm: 178, weight_kg: 76, gender: 'FEMALE',
+        top_size: 'M', bottom_size: 28, body_type: '보통'
+      })
+    });
+    if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + (await r.text()));
+    sid = (await r.json()).session_id;
+    log('아바타 생성 요청 OK - session_id: ' + sid, true);
+  } catch (e) {
+    log('아바타 생성 요청 실패: ' + e.message, false);
+    return;
+  }
+
+  let data = null;
+  for (let i = 0; i < 60; i++) {
+    await new Promise(r => setTimeout(r, 2000));
+    let s;
+    try {
+      s = await (await fetch(BASE + '/api/v1/avatar/' + sid)).json();
+    } catch (e) {
+      log('상태 조회 실패: ' + e.message, false);
+      return;
+    }
+    if (s.status === 'ready') { data = s; break; }
+    if (s.status === 'error') { log('생성 실패: ' + s.error, false); return; }
+  }
+  if (!data) { log('시간 초과', false); return; }
+  log('아바타 생성 완료', true);
+
+  const mv = document.getElementById('mv');
+  mv.style.display = 'block';
+  mv.src = data.model_url;
+  mv.addEventListener('load', () => log('GLB 렌더링 OK', true));
+  mv.addEventListener('error', (e) => log('GLB 렌더링 실패: ' + (e.detail?.type || ''), false));
+
+  document.getElementById('imgs').innerHTML =
+    '<img src="' + data.front_image_url + '"> <img src="' + data.back_image_url + '">';
+})();
+</script>
+</body>
+</html>
